@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ball Fight - 대시 고유능력 및 승리 판정 패치</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #111;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            color: white;
+            font-family: 'Malgun Gothic', sans-serif;
+        }
+        #gameContainer {
+            position: relative;
+            text-align: center;
+        }
+        canvas {
+            border: 4px solid #fff;
+            background-color: #222;
+            display: block;
+        }
+        #menuOverlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 600px;
+            height: 600px;
+            background-color: rgba(17, 17, 17, 0.95);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            box-sizing: border-box;
+            padding: 20px;
+        }
+        .selection-box {
+            display: flex;
+            justify-content: space-around;
+            width: 100%;
+            margin-bottom: 30px;
+        }
+        .team-select {
+            background: #222;
+            border: 2px solid #444;
+            border-radius: 10px;
+            padding: 15px;
+            width: 45%;
+        }
+        .team-select.red { border-color: #ff4757; }
+        .team-select.blue { border-color: #1e90ff; }
+        
+        select {
+            width: 100%;
+            padding: 10px;
+            font-size: 14px;
+            background: #333;
+            color: #fff;
+            border: 1px solid #555;
+            border-radius: 5px;
+            margin-top: 10px;
+            cursor: pointer;
+        }
+        #startBtn {
+            padding: 15px 50px;
+            font-size: 24px;
+            font-weight: bold;
+            color: #fff;
+            background-color: #2ed573;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            transition: 0.2s;
+        }
+        #startBtn:hover {
+            background-color: #26af5f;
+            scale: 1.05;
+        }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <canvas id="gameCanvas" width="600" height="700"></canvas>
+    
+    <div id="menuOverlay">
+        <h1 style="margin-bottom: 40px; text-shadow: 0 0 10px #fff;">BALL FIGHT</h1>
+        
+        <div class="selection-box">
+            <div class="team-select red">
+                <h3 style="color: #ff4757; margin: 0;">RED TEAM</h3>
+                <select id="redCharSelect">
+                    <option value="laser">레이저 마스터 (6초 주기 / 0.5초 경고 후 3갈래)</option>
+                    <option value="sword">소드 마스터 (대형 검 대미지 5 / 스킬시 이속&검속 2배)</option>
+                    <option value="dash">대시 마스터 (5초 주기 돌진 대미지 8 / 고유패시브 충돌 대미지 5)</option>
+                </select>
+            </div>
+            
+            <div class="team-select blue">
+                <h3 style="color: #1e90ff; margin: 0;">BLUE TEAM</h3>
+                <select id="blueCharSelect">
+                    <option value="laser">레이저 마스터 (6초 주기 / 0.5초 경고 후 3갈래)</option>
+                    <option value="sword">소드 마스터 (대형 검 대미지 5 / 스킬시 이속&검속 2배)</option>
+                    <option value="dash">대시 마스터 (5초 주기 돌진 대미지 8 / 고유패시브 충돌 대미지 5)</option>
+                </select>
+            </div>
+        </div>
+        
+        <button id="startBtn" onclick="startGame()">게임 시작</button>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const menuOverlay = document.getElementById('menuOverlay');
+const startBtn = document.getElementById('startBtn');
+
+let gameActive = false;
+let balls = [];
+const teamColors = { red: '#ff4757', blue: '#1e90ff' };
+
+let shakeDuration = 0; 
+let shakeIntensity = 0;
+let freezeFrames = 0; 
+
+// 글로벌 경적/경고 연출 쿨타임 (0.5초 = 30프레임 동안 중복 발동 제한)
+let globalWarningEffectCooldown = 0; 
+
+const BALL_RADIUS = 45;
+const BASE_SPEED = 4;
+const DASH_SPEED = 22;
+
+class Ball {
+    constructor(x, y, color, team, type) {
+        this.x = x;
+        this.y = y;
+        this.radius = BALL_RADIUS;
+        this.color = color;
+        this.team = team;
+        this.maxHp = 100;
+        this.hp = 100;
+        this.type = type;
+        
+        const angle = Math.random() * Math.PI * 2;
+        this.vx = Math.cos(angle) * BASE_SPEED;
+        this.vy = Math.sin(angle) * BASE_SPEED;
+
+        this.skillTimer = 0;
+        
+        if (this.type === 'laser') {
+            this.skillCooldown = 6 * 60; 
+            this.laserStage = 'ready';    
+            this.laserDelayFrame = 0;    
+            this.laserActiveFrame = 0;   
+            this.laserTargetX = 0;       
+            this.laserTargetY = 0;       
+            this.laserAngles = [];       
+        } else if (this.type === 'sword') {
+            this.skillCooldown = 7 * 60; 
+            this.swordAngle = 0;         
+            this.swordDefaultSpeed = 0.05; 
+            this.swordSpeed = this.swordDefaultSpeed;      
+            this.swordBoostTimer = 0;    
+            this.swordHitCooldown = 0;   
+            this.swordWidth = 16;         
+            this.swordLength = 65;        
+            this.swordDistance = 100;     
+        } else if (this.type === 'dash') {
+            this.skillCooldown = 5 * 60;
+            this.isDashing = false; 
+        }
+    }
+
+    draw() {
+        if (this.hp <= 0) return;
+
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        
+        if (freezeFrames > 0) {
+            ctx.fillStyle = '#ffffff';
+        } else if (this.type === 'dash' && this.isDashing) {
+            ctx.fillStyle = '#ff9f43'; 
+        } else {
+            ctx.fillStyle = this.color;
+        }
+        ctx.fill();
+        ctx.closePath();
+
+        if (this.type === 'dash' && this.isDashing) {
+            ctx.beginPath();
+            ctx.arc(this.x - this.vx*0.6, this.y - this.vy*0.6, this.radius - 5, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255, 159, 67, 0.4)';
+            ctx.fill();
+            ctx.closePath();
+        }
+
+        const barWidth = 70;
+        const barHeight = 6;
+        const bx = this.x - barWidth / 2;
+        const by = this.y - this.radius - 15;
+        
+        ctx.fillStyle = '#444';
+        ctx.fillRect(bx, by, barWidth, barHeight);
+        
+        if (this.type === 'laser' && this.laserStage !== 'ready') {
+            ctx.fillStyle = '#ff4757';
+        } else {
+            ctx.fillStyle = (this.skillTimer >= this.skillCooldown) ? '#ffadea' : '#ffda44';
+        }
+        const progress = (this.type === 'laser' && this.laserStage !== 'ready') ? 1 : Math.min(1, this.skillTimer / this.skillCooldown);
+        ctx.fillRect(bx, by, barWidth * progress, barHeight);
+
+        if (this.type === 'sword') {
+            const swordX = this.x + Math.cos(this.swordAngle) * this.swordDistance;
+            const swordY = this.y + Math.sin(this.swordAngle) * this.swordDistance;
+
+            ctx.save();
+            ctx.translate(swordX, swordY);
+            ctx.rotate(this.swordAngle + Math.PI / 2); 
+            
+            ctx.fillStyle = this.swordBoostTimer > 0 ? '#ff3333' : '#e0e0e0';
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            
+            ctx.beginPath();
+            ctx.moveTo(0, -this.swordLength);           
+            ctx.lineTo(this.swordWidth / 2, -this.swordLength + 15); 
+            ctx.lineTo(this.swordWidth / 2, 10);        
+            ctx.lineTo(-this.swordWidth / 2, 10);       
+            ctx.lineTo(-this.swordWidth / 2, -this.swordLength + 15); 
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#555';
+            ctx.fillRect(-this.swordWidth, 10, this.swordWidth * 2, 5); 
+            ctx.fillRect(-3, 15, 6, 15); 
+            
+            ctx.restore();
+        }
+
+        if (this.type === 'laser') {
+            if (this.laserStage === 'charging') {
+                ctx.strokeStyle = 'rgba(255, 71, 87, 0.6)';
+                ctx.lineWidth = 3;
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath();
+                ctx.arc(this.laserTargetX, this.laserTargetY, BALL_RADIUS, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                
+                ctx.fillStyle = '#ff4757';
+                ctx.beginPath();
+                ctx.arc(this.laserTargetX, this.laserTargetY, 5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            else if (this.laserStage === 'firing' && this.laserActiveFrame > 0) {
+                this.laserAngles.forEach(angle => {
+                    ctx.save();
+                    ctx.strokeStyle = '#fff';
+                    ctx.lineWidth = this.laserActiveFrame * 2.5; 
+                    ctx.shadowColor = this.color;
+                    ctx.shadowBlur = 25;
+                    
+                    const length = 1200;
+                    const endX = this.x + Math.cos(angle) * length;
+                    const endY = this.y + Math.sin(angle) * length;
+
+                    ctx.beginPath();
+                    ctx.moveTo(this.x, this.y);
+                    ctx.lineTo(endX, endY);
+                    ctx.stroke();
+                    ctx.restore();
+                });
+            }
+        }
+    }
+
+    update() {
+        if (this.hp <= 0) return;
+
+        const target = balls.find(b => b !== this);
+
+        if (this.type === 'dash' && this.isDashing && target && target.hp > 0) {
+            const dx = target.x - this.x;
+            const dy = target.y - this.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist !== 0) {
+                this.vx = (dx / dist) * DASH_SPEED;
+                this.vy = (dy / dist) * DASH_SPEED;
+            }
+        }
+
+        this.x += this.vx;
+        this.y += this.vy;
+
+        if (this.x - this.radius < 0 || this.x + this.radius > canvas.width) {
+            this.vx *= -1;
+            this.x = this.x - this.radius < 0 ? this.radius : canvas.width - this.radius;
+        }
+        if (this.y - this.radius < 0 || this.y + this.radius > 600) {
+            this.vy *= -1;
+            this.y = this.y - this.radius < 0 ? this.radius : 600 - this.radius;
+        }
+
+        if (this.type === 'laser') {
+            if (this.laserStage === 'ready') {
+                this.skillTimer++;
+            }
+        } else if (!this.isDashing) {
+            this.skillTimer++;
+        }
+
+        if (this.type === 'laser') {
+            if (this.skillTimer >= this.skillCooldown && this.laserStage === 'ready') {
+                if (target && target.hp > 0) {
+                    if (globalWarningEffectCooldown <= 0) { 
+                        this.laserStage = 'charging';
+                        this.laserDelayFrame = 30; 
+                        this.laserTargetX = target.x;
+                        this.laserTargetY = target.y;
+                        this.skillTimer = 0;
+                        
+                        globalWarningEffectCooldown = 30; // 경적 쿨타임 가동
+                    }
+                }
+            }
+
+            if (this.laserStage === 'charging') {
+                this.laserDelayFrame--;
+                if (this.laserDelayFrame <= 0) {
+                    this.laserStage = 'firing';
+                    this.laserActiveFrame = 12; 
+                    
+                    const baseAngle = Math.atan2(this.laserTargetY - this.y, this.laserTargetX - this.x);
+                    const spread = 18 * (Math.PI / 180); 
+                    this.laserAngles = [baseAngle, baseAngle - spread, baseAngle + spread];
+
+                    if (target && target.hp > 0) {
+                        let hit = false;
+                        this.laserAngles.forEach(angle => {
+                            const A = -Math.sin(angle);
+                            const B = Math.cos(angle);
+                            const C = Math.sin(angle) * this.x - Math.cos(angle) * this.y;
+                            
+                            const distanceToLine = Math.abs(A * target.x + B * target.y + C) / Math.sqrt(A * A + B * B);
+                            const dotProduct = (target.x - this.x) * Math.cos(angle) + (target.y - this.y) * Math.sin(angle);
+
+                            if (distanceToLine < target.radius + 8 && dotProduct > 0) {
+                                hit = true;
+                            }
+                        });
+
+                        if (hit) {
+                            target.hp = Math.max(0, target.hp - 10); 
+                            
+                            if (globalWarningEffectCooldown <= 0) {
+                                freezeFrames = 6;
+                                triggerShake(12, 14);
+                                globalWarningEffectCooldown = 30;
+                            }
+                        } else {
+                            if (globalWarningEffectCooldown <= 0) {
+                                triggerShake(4, 5);
+                                globalWarningEffectCooldown = 30;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (this.laserStage === 'firing') {
+                this.laserActiveFrame--;
+                if (this.laserActiveFrame <= 0) {
+                    this.laserStage = 'ready'; 
+                }
+            }
+        } 
+        
+        else if (this.type === 'sword') {
+            if (this.swordHitCooldown > 0) this.swordHitCooldown--;
+            
+            if (this.swordBoostTimer > 0) {
+                this.swordBoostTimer--;
+                this.swordSpeed = this.swordDefaultSpeed * 2; 
+            } else {
+                this.swordSpeed = this.swordDefaultSpeed; 
+            }
+
+            this.swordAngle += this.swordSpeed;
+
+            if (this.skillTimer >= this.skillCooldown) {
+                this.swordBoostTimer = 2 * 60; 
+                this.skillTimer = 0;
+            }
+
+            if (target && target.hp > 0 && this.swordHitCooldown === 0) {
+                const grabLength = this.swordDistance + (this.swordLength / 2);
+                const swordHitX = this.x + Math.cos(this.swordAngle) * grabLength;
+                const swordHitY = this.y + Math.sin(this.swordAngle) * grabLength;
+                
+                const sDx = target.x - swordHitX;
+                const sDy = target.y - swordHitY;
+                const sDist = Math.sqrt(sDx * sDx + sDy * sDy);
+
+                if (sDist < target.radius + (this.swordLength / 2) + 5) {
+                    target.hp = Math.max(0, target.hp - 5); 
+                    this.swordHitCooldown = 25; 
+                    
+                    if (globalWarningEffectCooldown <= 0) {
+                        triggerShake(8, 8);
+                        globalWarningEffectCooldown = 30;
+                    }
+
+                    const pushAngle = this.swordAngle + Math.PI / 2;
+                    const knockbackForce = 7; 
+                    target.vx = Math.cos(pushAngle) * knockbackForce;
+                    target.vy = Math.sin(pushAngle) * knockbackForce;
+                }
+            }
+        } 
+        
+        else if (this.type === 'dash') {
+            if (this.skillTimer >= this.skillCooldown && !this.isDashing) {
+                if (target && target.hp > 0) {
+                    this.isDashing = true; 
+                }
+            }
+        }
+    }
+
+    normalizeSpeed() {
+        if (this.type === 'dash' && this.isDashing) return;
+
+        let currentTargetSpeed = BASE_SPEED;
+        if (this.type === 'sword' && this.swordBoostTimer > 0) {
+            currentTargetSpeed = BASE_SPEED * 2; 
+        }
+
+        const currentSpeed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+        if (currentSpeed !== 0) {
+            this.vx = (this.vx / currentSpeed) * currentTargetSpeed;
+            this.vy = (this.vy / currentSpeed) * currentTargetSpeed;
+        }
+    }
+}
+
+function triggerShake(duration, intensity) {
+    shakeDuration = duration;
+    shakeIntensity = intensity;
+}
+
+function checkCollision(ball1, ball2) {
+    if (ball1.hp <= 0 || ball2.hp <= 0) return;
+
+    const dx = ball2.x - ball1.x;
+    const dy = ball2.y - ball1.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+
+    if (distance < ball1.radius + ball2.radius) {
+        
+        // --- [수정] 대시 마스터 충돌 메커니즘 전면 리워크 ---
+        // 1. 액티브 스킬 유도 돌진 중 충돌했을 때 (대미지 8)
+        if (ball1.type === 'dash' && ball1.isDashing) {
+            ball2.hp = Math.max(0, ball2.hp - 8); 
+            ball1.isDashing = false;            
+            ball1.skillTimer = 0;               
+            if (globalWarningEffectCooldown <= 0) { triggerShake(14, 14); globalWarningEffectCooldown = 30; }
+        }
+        else if (ball2.type === 'dash' && ball2.isDashing) {
+            ball1.hp = Math.max(0, ball1.hp - 8); 
+            ball2.isDashing = false;            
+            ball2.skillTimer = 0;               
+            if (globalWarningEffectCooldown <= 0) { triggerShake(14, 14); globalWarningEffectCooldown = 30; }
+        }
+        // 2. 평상시 일반 몸싸움 충돌했을 때 (대시 마스터의 고유 지속 능력 조건부 발동)
+        else {
+            // 대시 마스터만 상대에게 일방적으로 5의 고유 패시브 대미지를 줌
+            if (ball1.type === 'dash' && ball2.type !== 'dash') {
+                ball2.hp = Math.max(0, ball2.hp - 5);
+            }
+            if (ball2.type === 'dash' && ball1.type !== 'dash') {
+                ball1.hp = Math.max(0, ball1.hp - 5);
+            }
+        }
+
+        // 글로벌 경적 타이머가 허용할 때만 히트 프리즈 및 진동 발생
+        if (globalWarningEffectCooldown <= 0) {
+            freezeFrames = 12;
+            triggerShake(12, 10);
+            globalWarningEffectCooldown = 30; // 충돌 경적 쿨타임 0.5초 고정
+        }
+
+        const overlap = (ball1.radius + ball2.radius) - distance;
+        const nx = dx / distance;
+        const ny = dy / distance;
+
+        ball1.x -= nx * overlap / 2;
+        ball1.y -= ny * overlap / 2;
+        ball2.x += nx * overlap / 2;
+        ball2.y += ny * overlap / 2;
+
+        const kx = ball1.vx - ball2.vx;
+        const ky = ball1.vy - ball2.vy;
+        const p = 2 * (nx * kx + ny * ky) / 2;
+
+        ball1.vx -= p * nx;
+        ball1.vy -= p * ny;
+        ball2.vx += p * nx;
+        ball2.vy += p * ny;
+
+        ball1.normalizeSpeed();
+        ball2.normalizeSpeed();
+    }
+}
+
+function drawUI() {
+    ctx.strokeStyle = '#444';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 600);
+    ctx.lineTo(canvas.width, 600);
+    ctx.stroke();
+
+    const redBall = balls.find(b => b.team === 'red');
+    const blueBall = balls.find(b => b.team === 'blue');
+
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`RED [${redBall.type.toUpperCase()}] HP: ${redBall.hp}`, 30, 630);
+    
+    ctx.fillStyle = '#333';
+    ctx.fillRect(30, 645, 220, 20);
+    ctx.fillStyle = teamColors.red;
+    ctx.fillRect(30, 645, (redBall.hp / redBall.maxHp) * 220, 20);
+
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'right';
+    ctx.fillText(`BLUE [${blueBall.type.toUpperCase()}] HP: ${blueBall.hp}`, canvas.width - 30, 630);
+    ctx.textAlign = 'left';
+    
+    ctx.fillStyle = '#333';
+    ctx.fillRect(canvas.width - 250, 645, 220, 20);
+    ctx.fillStyle = teamColors.blue;
+    ctx.fillRect(canvas.width - 250, 645, (blueBall.hp / blueBall.maxHp) * 220, 20);
+
+    // --- [수정] 한 명의 체력이라도 0 이하가 되면 절대 승패 연산 ---
+    if (redBall.hp <= 0 || blueBall.hp <= 0) {
+        gameActive = false;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+        ctx.fillRect(0, 0, canvas.width, 600);
+
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 40px sans-serif';
+        ctx.textAlign = 'center';
+        
+        // 체력이 완전히 바닥난 타겟의 '반대 팀'에게 즉시 승리를 표기하도록 리팩토링
+        if (redBall.hp <= 0 && blueBall.hp > 0) {
+            ctx.fillText('블루팀 승리! (BLUE WIN)', canvas.width / 2, 300);
+        } else if (blueBall.hp <= 0 && redBall.hp > 0) {
+            ctx.fillText('레드팀 승리! (RED WIN)', canvas.width / 2, 300);
+        } else {
+            // 아주 드물게 완전 동일 프레임 아웃 대책용
+            ctx.fillText('블루팀 승리! (BLUE WIN)', canvas.width / 2, 300); 
+        }
+        
+        ctx.textAlign = 'left';
+        menuOverlay.style.display = 'flex';
+        startBtn.innerText = '다시 시작';
+    }
+}
+
+function startGame() {
+    const redType = document.getElementById('redCharSelect').value;
+    const blueType = document.getElementById('blueCharSelect').value;
+
+    balls = [
+        new Ball(150, 300, teamColors.red, 'red', redType),
+        new Ball(450, 300, teamColors.blue, 'blue', blueType)
+    ];
+    
+    gameActive = true;
+    menuOverlay.style.display = 'none';
+    globalWarningEffectCooldown = 0; 
+}
+
+function animate() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save(); 
+    if (shakeDuration > 0) {
+        const dx = (Math.random() - 0.5) * 2 * shakeIntensity;
+        const dy = (Math.random() - 0.5) * 2 * shakeIntensity;
+        ctx.translate(dx, dy);
+        shakeDuration--;
+    }
+
+    if (gameActive) {
+        if (globalWarningEffectCooldown > 0) {
+            globalWarningEffectCooldown--;
+        }
+
+        if (freezeFrames > 0) {
+            freezeFrames--;
+        } else {
+            checkCollision(balls[0], balls[1]);
+            balls.forEach(ball => {
+                ball.normalizeSpeed();
+                ball.update();
+            });
+        }
+    }
+
+    balls.forEach(ball => ball.draw());
+    
+    if (balls.length > 0 && gameActive === true || (balls.length > 0 && freezeFrames > 0)) {
+        drawUI();
+    }
+
+    ctx.restore(); 
+
+    requestAnimationFrame(animate);
+}
+
+animate();
+</script>
+</body>
+</html>
